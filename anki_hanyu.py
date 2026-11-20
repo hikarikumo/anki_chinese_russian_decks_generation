@@ -13,10 +13,6 @@ import random
 import google.generativeai as genai
 from google.api_core import exceptions as google_exceptions
 from gtts import gTTS
-import base64, json, os, socket, stat
-from pathlib import Path
-from nacl.public import PrivateKey, PublicKey, Box
-from nacl.utils import random as nacl_random
 
 
 input_file = "chinese_words.txt"
@@ -61,71 +57,12 @@ OPENAI_IMAGE_MODEL = "dall-e-3"
 IMAGE_SIZE = "1024x1024"
 
 
-SOCK = os.path.join(os.environ.get("TMPDIR", "/tmp"), "org.keepassxc.KeePassXC.BrowserServer")
-ASSOC_FILE = Path.home() / ".config" / "anki-kp-assoc.json"   # id и ключ ассоциации
-b64 = lambda b: base64.b64encode(b).decode()
-unb64 = base64.b64decode
-
 def _incr(nonce: bytes) -> bytes:
     n = bytearray(nonce)
     for i in range(len(n)):
         n[i] = (n[i] + 1) & 0xFF
         if n[i]: break
     return bytes(n)
-
-class KeePassXC:
-    def __init__(self):
-        self.client_id = b64(nacl_random(24))
-        self.priv = PrivateKey.generate()
-        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.s.connect(SOCK)
-        nonce = nacl_random(24)
-        resp = self._raw({"action": "change-public-keys", "publicKey": b64(bytes(self.priv.public_key)),
-                          "nonce": b64(nonce), "clientID": self.client_id})
-        self.box = Box(self.priv, PublicKey(unb64(resp["publicKey"])))
-
-    def _raw(self, msg):
-        self.s.sendall(json.dumps(msg).encode())
-        return json.loads(self.s.recv(1 << 20).decode())
-
-    def _call(self, action, inner):
-        nonce = nacl_random(24)
-        inner = {"action": action, **inner}
-        enc = self.box.encrypt(json.dumps(inner).encode(), nonce).ciphertext
-        resp = self._raw({"action": action, "message": b64(enc), "nonce": b64(nonce), "clientID": self.client_id})
-        if "error" in resp:
-            raise RuntimeError(f"KeePassXC: {resp['error']}")
-        plain = self.box.decrypt(unb64(resp["message"]), unb64(resp["nonce"]))
-        return json.loads(plain)
-
-    def _associate(self):
-        id_key = PrivateKey.generate()
-        r = self._call("associate", {"key": b64(bytes(self.priv.public_key)),
-                                     "idKey": b64(bytes(id_key.public_key))})
-        data = {"id": r["id"], "idKey": b64(bytes(id_key.public_key))}
-        ASSOC_FILE.parent.mkdir(parents=True, exist_ok=True)
-        ASSOC_FILE.write_text(json.dumps(data))
-        ASSOC_FILE.chmod(stat.S_IRUSR | stat.S_IWUSR)
-        return data
-
-    def get_password(self, url, title):
-        assoc = None
-        if ASSOC_FILE.exists():
-            assoc = json.loads(ASSOC_FILE.read_text())
-            try:
-                self._call("test-associate", {"id": assoc["id"], "key": assoc["idKey"]})
-            except RuntimeError:
-                ASSOC_FILE.unlink()
-                assoc = None
-        if assoc is None:
-            assoc = self._associate()
-        r = self._call("get-logins", {"url": url, "submitUrl": url,
-                                    "keys": [{"id": assoc["id"], "key": assoc["idKey"]}]})
-        entries = r.get("entries") or []
-        match = [e for e in entries if e.get("name") == title]
-        if not match:
-            raise RuntimeError(f"Запись '{title}' не найдена (по URL вернулось записей: {len(entries)})")
-        return match[0]["password"]
 
 class HanziComponentsDB:
     def __init__(self, db_file='hanzi_db.txt'):
@@ -466,14 +403,15 @@ class ChineseAnkiGenerator:
     def get_google_key(self):
         if self._google_key:
             return self._google_key
-        key = os.environ.get("GOOGLE_API_KEY")
+        key = os.environ.pop("GOOGLE_API_KEY", None)
         if not key:
-            try:
-                key = KeePassXC().get_password("https://agent.local", "gemini api")
-            except Exception as e:
-                raise SystemExit(f"Ключ Gemini недоступен: {e}")
+            raise SystemExit(
+                "GOOGLE_API_KEY не задан. Запускай через `kp-python anki_hanyu.py`"
+                "(обёртка kpenv берёт ключ из KeePassXC)."
+            )
         self._google_key = key
         return key
+
 
     def ensure_genai(self):
         """Настраивает genai один раз. Возвращает True, если ключ есть."""
