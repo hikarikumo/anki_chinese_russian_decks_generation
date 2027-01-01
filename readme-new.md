@@ -38,7 +38,7 @@
 | `anki_hanyu.py`        | Chinese MandarinBean hsk2        | Recognition (Chinese → Russian)    | Китайское слово и порядок черт                   |
 | `anki_hanyu_recall.py` | recall Chinese MandarinBean hsk2 | Recall (Russian → Chinese)         | Русский перевод (Meaning)                        |
 
-Каждый скрипт генерирует две разновидности карточек (Recognition и Recall), но отличается приоритетом отображения.
+Каждый скрипт создаёт одну карточку на слово: `anki_hanyu.py` — узнавание, `anki_recall_hanyu.py` — припоминание. Чтобы получить обе, запускайте `run_all.py`.
 
 ## Требования
 - Python: версия 3.8 или выше.

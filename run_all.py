@@ -1,0 +1,153 @@
+"""Один запуск на текст недели: chinese_text.txt -> чанки -> anki_hanyu -> anki_recall_hanyu.
+
+Перед запуском уникальные иероглифы из chinese_text.txt добавляются в chinese_words.txt.
+Уже пройденные (есть в input_words_archive) пропускаются.
+"""
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+TEXT_FILE = ROOT / "chinese_text.txt"
+WORDS_FILE = ROOT / "chinese_words.txt"
+ARCHIVE_DIR = ROOT / "input_words_archive"
+HANZI = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+LINE = "═" * 60
+
+SCRIPTS = {
+    "chunks": ROOT / "chinese_anki_v2" / "build_chunk_decks.py",
+    "hanyu": ROOT / "anki_hanyu.py",
+    "recall": ROOT / "anki_recall_hanyu.py",
+}
+CARDS_PER_WORD = {"hanyu": 1, "recall": 1}
+
+
+def read_lines(path):
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    return [w for w in (line.strip().replace("\u200b", "") for line in lines) if w]
+
+
+def unique_hanzi(text):
+    """Уникальные иероглифы в порядке появления в тексте."""
+    return list(dict.fromkeys(HANZI.findall(text)))
+
+
+def known_words(step):
+    """Что уже обработал этот скрипт, по архивам всех его колод."""
+    known = set()
+    for path in ARCHIVE_DIR.rglob("*.txt"):
+        is_recall = "_recall_" in path.parent.name
+        if is_recall == (step == "recall"):
+            known.update(read_lines(path))
+    return known
+
+
+def deck_name(step):
+    match = re.search(r'^anki_deck_name = "(.+)"', SCRIPTS[step].read_text(encoding="utf-8"), re.M)
+    return match.group(1) if match else "?"
+
+
+def plan_words(steps, hanzi, own_words, limit):
+    """Общий список для всех словарных скриптов: слова из файла + новые иероглифы из текста."""
+    known = {step: known_words(step) for step in steps}
+    all_known = set().union(*known.values())
+    # Иероглифы, оставшиеся в файле после прерванного запуска, входят в лимит.
+    pending = [h for h in hanzi if h in own_words]
+    fresh = [h for h in hanzi if h not in all_known and h not in own_words]
+    take = fresh if limit is None else fresh[:max(0, limit - len(pending))]
+    words = list(dict.fromkeys(own_words + take))
+    return {"fresh": len(fresh), "pending": len(pending), "words": words,
+            "todo": {step: [w for w in words if w not in known[step]] for step in steps}}
+
+
+def write_words(words):
+    WORDS_FILE.write_text("".join(f"{w}\n" for w in words), encoding="utf-8")
+
+
+def parse_steps(value):
+    steps = list(dict.fromkeys(s.strip() for s in value.split(",")))
+    unknown = [s for s in steps if s not in SCRIPTS]
+    if unknown:
+        raise argparse.ArgumentTypeError(f"неизвестный шаг {unknown[0]!r}, доступны: {', '.join(SCRIPTS)}")
+    return steps
+
+
+def parse_limit(value):
+    if value == "max":
+        return None
+    if value.isascii() and value.isdigit() and int(value) > 0:
+        return int(value)
+    raise argparse.ArgumentTypeError(f"нужно целое число больше 0 или max, получено {value!r}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Чанки и карточки по иероглифам из chinese_text.txt")
+    parser.add_argument("--steps", type=parse_steps, default="chunks,hanyu,recall",
+                        help="что и в каком порядке запускать: по умолчанию chunks,hanyu,recall")
+    parser.add_argument("--max-hanzi", type=parse_limit, default="max", metavar="N|max",
+                        help="сколько новых иероглифов взять из текста (по умолчанию max, все)")
+    parser.add_argument("--max-chunks", metavar="N|max", help="передаётся в генератор чанков")
+    parser.add_argument("--dry-run", action="store_true", help="только показать план, ничего не менять")
+    args = parser.parse_args()
+    if args.max_chunks:
+        try:
+            parse_limit(args.max_chunks)
+        except argparse.ArgumentTypeError as e:
+            parser.error(f"--max-chunks: {e}")
+
+    text = TEXT_FILE.read_text(encoding="utf-8-sig") if TEXT_FILE.exists() else ""
+    hanzi = unique_hanzi(text)
+    if not hanzi:
+        raise SystemExit(f"Нет китайского текста. Вставь его в {TEXT_FILE}")
+
+    own_words = read_lines(WORDS_FILE)
+    word_steps = [s for s in args.steps if s != "chunks"]
+    plan = plan_words(word_steps, hanzi, own_words, args.max_hanzi)
+
+    print(f"{LINE}\nПорядок запуска: {' -> '.join(args.steps)}")
+    print(f"Уникальных иероглифов в тексте: {len(hanzi)}")
+    if word_steps:
+        print(f"  новых: {plan['fresh']}, уже в chinese_words.txt: {plan['pending']}, "
+              f"пройдено: {len(hanzi) - plan['fresh'] - plan['pending']}")
+    for step, todo in plan["todo"].items():
+        print(f"\n{step}: колода «{deck_name(step)}»")
+        print(f"  пойдёт в работу: {len(todo)}, карточек: до {len(todo) * CARDS_PER_WORD[step]}")
+    print(f"\nЛимит иероглифов: {args.max_hanzi or 'max (все новые)'}. Изменить: --max-hanzi 10")
+    print(f"Лимит чанков: {args.max_chunks or 'по умолчанию'}. Изменить: --max-chunks 15")
+    print(LINE, flush=True)
+    if args.dry_run:
+        return
+
+    # Пополняем список сразу при старте, до генерации чанков.
+    if word_steps:
+        write_words(plan["words"])
+
+    for n, step in enumerate(args.steps, 1):
+        print(f"\n[{n}/{len(args.steps)}] {step}: {SCRIPTS[step].name}\n{LINE}", flush=True)
+        command = [sys.executable, str(SCRIPTS[step])]
+        if step == "chunks":
+            command.append("build")
+            if args.max_chunks:
+                command += ["--max-chunks", args.max_chunks]
+        else:
+            if not plan["todo"][step]:
+                print("Новых иероглифов нет, шаг пропущен.")
+                continue
+            # Предыдущий скрипт очищает chinese_words.txt, поэтому список записываем заново.
+            write_words(plan["todo"][step])
+        code = subprocess.run(command, cwd=ROOT).returncode
+        if code:
+            # Готовые словарные шаги пропустятся сами, а список иероглифов останется тем же.
+            rest = ",".join(args.steps if step == "chunks" else word_steps)
+            raise SystemExit(f"\nШаг {step} завершился с ошибкой. Продолжить: та же команда с --steps {rest}")
+
+    print(f"\n{LINE}\nГотово. Колоды: {', '.join(args.steps)}")
+    print("Чанки: chinese_anki_v2/output/, иероглифы: .apkg в корне репозитория")
+
+
+if __name__ == "__main__":
+    main()

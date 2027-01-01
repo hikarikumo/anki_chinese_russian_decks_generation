@@ -1,4 +1,5 @@
 import genanki
+import hashlib
 import random
 import requests
 import os, time
@@ -10,7 +11,6 @@ from datetime import datetime
 from hanziconv import HanziConv
 import json
 import random
-import openai
 import google.generativeai as genai
 from google.api_core import exceptions as google_exceptions
 # from openai import OpenAI 
@@ -56,6 +56,17 @@ input_words_archive = "input_words_archive/input_words_archive_recall_mandarinbe
 # input_words_archive = "input_words_archive/input_words_archive_recall_elena_makk_sm_phrases"
 
 GRAPHICS_PATH = "graphics.txt"
+GEMINI_MODEL = "gemini-2.5-pro"
+
+# Постоянный ID: Anki узнаёт по нему тип заметки. Не менять.
+ANKI_MODEL_ID = 1948312701
+ANKI_MODEL_NAME = "Hanyu Recall"
+
+
+def stable_deck_id(name):
+    """Один и тот же ID для одной и той же колоды при каждом запуске."""
+    return (1 << 30) + int(hashlib.sha256(name.encode("utf-8")).hexdigest(), 16) % (1 << 30)
+
 
 # OPENAI_MODEL = "gpt-4o-mini"
 # OPENAI_MODEL = "o3-mini-2025-01-31"
@@ -137,8 +148,8 @@ class ChineseAnkiGenerator:
         self.components_db = HanziComponentsDB(db_file='hanzi_db.txt') 
 
         self.model = genanki.Model(
-            random.randrange(1 << 30, 1 << 31),
-            anki_deck_name,
+            ANKI_MODEL_ID,
+            ANKI_MODEL_NAME,
             fields=[
                 {"name": "Chinese"},
                 {"name": "Pinyin"},
@@ -155,23 +166,7 @@ class ChineseAnkiGenerator:
             ],
             templates=[
                 {
-                    # 1. Recognition (Chinese -> Russian) - Default style
-                    "name": "Recognition (Chinese -> Russian)",
-                    "qfmt": '<div class="meaning">{{Meaning}}</div>',
-                    "afmt": """
-                        {{Audio}} <div class="meaning">{{Meaning}}</div>
-                        <hr>
-                        <div class="stroke-order">{{StrokeOrder}}</div>
-                        <div class="pinyin">{{ColoredPinyin}}</div>
-                        <div class="word-mnemonic">{{WordMnemonic}}</div> <div class="example">{{Example}}</div>
-                        <div class="example-pinyin">{{ExamplePinyin}}</div>
-                        <div class="example-meaning">{{ExampleMeaning}}</div>
-                        <div class="example-audio">{{ExampleAudio}}</div>
-                        <div class="hint-section">{{Hint}}</div> 
-                    """,
-                },
-                {
-                    # 2. Recall (Russian -> Chinese) - As explicitly requested
+                    # Recall (Russian -> Chinese)
                     # Front (Qfmt): Russian Meaning ONLY
                     "name": "Recall (Russian -> Chinese)",
                     "qfmt": """
@@ -275,7 +270,7 @@ class ChineseAnkiGenerator:
 
         # Create deck
         self.deck = genanki.Deck(
-            random.randrange(1 << 30, 1 << 31), anki_deck_name
+            stable_deck_id(anki_deck_name), anki_deck_name
         )
 
         # Media files
@@ -353,6 +348,9 @@ class ChineseAnkiGenerator:
             if tone:
                 syllable_without_tone = syllable.replace(tone, "")
                 result += f'<span class="tone{tone}">{syllable_without_tone}{tone}</span> '
+            elif syllable.isalpha():
+                # pypinyin не ставит цифру у нейтрального тона
+                result += f'<span class="tone5">{syllable}</span> '
             else:
                 result += f"{syllable} "
         return result.strip()
@@ -417,7 +415,7 @@ class ChineseAnkiGenerator:
 
         try:
             # Using a stable, generally available model 
-            model = genai.GenerativeModel('gemini-2.5-pro') 
+            model = genai.GenerativeModel(GEMINI_MODEL) 
             
             # Define the prompt. The instructions for JSON format are still key.
             prompt = (
@@ -473,11 +471,11 @@ class ChineseAnkiGenerator:
         """
         api_key = os.getenv("GOOGLE_API_KEY")
         if not api_key:
-            return "Ошибка: GOOGLE_API_KEY не установлен."
+            return ""
         genai.configure(api_key=api_key)
 
         try:
-            model = genai.GenerativeModel('gemini-2.5-pro') 
+            model = genai.GenerativeModel(GEMINI_MODEL) 
             
             prompt = (
                 f"Напиши очень короткую, запоминающуюся и креативную мнемонику на русском языке "
@@ -499,14 +497,14 @@ class ChineseAnkiGenerator:
                 mnemonic = response.text.strip().replace('"', '').replace("'", "")
                 return mnemonic
             else:
-                return "Не удалось сгенерировать мнемонику."
+                return ""
 
         except google_exceptions.GoogleAPIError as e:
             print(f"Error generating mnemonic with Gemini API for '{hanzi}': {e}")
-            return f"Ошибка API Gemini: {e}"
+            return ""
         except Exception as e:
             print(f"An unexpected error occurred while generating mnemonic for '{hanzi}': {e}")
-            return "Непредвиденная ошибка при генерации мнемоники."
+            return ""
 
     def get_word_mnemonic_from_gemini(self, word, meaning):
         """
@@ -524,7 +522,7 @@ class ChineseAnkiGenerator:
         genai.configure(api_key=api_key)
 
         try:
-            model = genai.GenerativeModel('gemini-2.5-pro') 
+            model = genai.GenerativeModel(GEMINI_MODEL) 
             
             prompt = (
                 f"Придумай короткую, логичную мнемонику на русском языке для китайского слова '{word}', "
@@ -625,8 +623,8 @@ class ChineseAnkiGenerator:
                     components = f"Компоненты: {data['components_with_meaning'].replace('<b>', '').replace('</b>', '')}"
                     hint_parts.append(components)
 
-                if mnemonic and mnemonic != "Непредвиденная ошибка при генерации мнемоники.":
-                    hint_parts.append(f"Мнемоника: **{mnemonic}**")
+                if mnemonic:
+                    hint_parts.append(f"Мнемоника: <b>{mnemonic}</b>")
 
                 if hint_parts:
                     hints.append(f"• {char}: {', '.join(hint_parts)}")
@@ -712,6 +710,8 @@ class ChineseAnkiGenerator:
         # Create Anki note
         note = genanki.Note(
             model=self.model,
+            # Повторный импорт того же слова обновит карточку, а не создаст дубль
+            guid=genanki.guid_for(ANKI_MODEL_NAME, anki_deck_name, word),
             fields=[
                 word,              # Chinese
                 pinyin_text,       # Pinyin
@@ -831,6 +831,9 @@ def is_chinese_char(text):
 
 if __name__ == "__main__":
 
+    if not os.getenv("GOOGLE_API_KEY"):
+        raise SystemExit("GOOGLE_API_KEY не задан. Запускай через `kp-python anki_recall_hanyu.py`")
+
     generator = ChineseAnkiGenerator()
 
     if not os.path.exists(input_file):
@@ -839,6 +842,8 @@ if __name__ == "__main__":
         print(f"Created example file: {input_file}")
 
     checked_input_words = check_input_duplicates(input_file)
+    if not checked_input_words:
+        raise SystemExit(f"Новых слов нет. Добавь слова в {input_file}, по одному на строку.")
     results = generator.create_deck_from_file(checked_input_words)
 
     print("\nProcessed words:")
