@@ -38,6 +38,35 @@ class PipelineTest(unittest.TestCase):
             self.assertFalse(core.HANZI.search((first/'speaking.md').read_text()))
             self.assertEqual(original,args.input.read_bytes())
 
+    def test_question_side_hides_reading(self):
+        for kind in ('chunks','hanzi'):
+            q=core.make_model(kind,'zh_ru').templates[0]['qfmt']
+            for field in ('Target','SourceZH'):
+                if '{{'+field+'}}' in q:
+                    self.assertRegex(q,r'class="[^"]*question[^"]*">\{\{'+field)
+        self.assertIn('.question rt{display:none}',core.CSS)
+
+    def test_listening_deck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); args=self.args(root); args.audio='tts'
+            sound=root/'zh_fake.mp3'; sound.write_bytes(b'fake')
+            with patch('core.audio_for',return_value=sound):
+                path=core.build(args,'chunks')
+            self.assertEqual(len(list(path.glob('*.apkg'))),3)
+            rows,models=self.inspect(path/'chunks_audio_ru.apkg')
+            self.assertEqual(len(rows),2)
+            template=next(iter(models.values()))['tmpls'][0]
+            self.assertIn('{{TargetAudio}}',template['qfmt'])
+            for field in ('Target','Pinyin','Meaning','Cue'):
+                self.assertNotIn('{{'+field+'}}',template['qfmt'])
+            self.assertIn('[sound:zh_fake.mp3]',rows[0][1])
+
+    def test_ids_are_stable(self):
+        ids={k:core.make_model(*k).model_id for k in core.ID_OFFSETS}
+        self.assertEqual(ids[('chunks','zh_ru')],1948312600)
+        self.assertEqual(ids[('hanzi','ru_zh')],1948312603)
+        self.assertEqual(len(set(ids.values())),len(ids))
+
     def test_hanzi(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=core.build(self.args(Path(tmp),'hanzi'),'hanzi')

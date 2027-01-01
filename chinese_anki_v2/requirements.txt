@@ -1,0 +1,5 @@
+genanki
+pydantic
+pypinyin
+google-genai
+gTTS

@@ -7,6 +7,7 @@
 
 # hanzi list
 *.txt
+!chinese_anki_v2/requirements.txt
 
 story_images/
 
