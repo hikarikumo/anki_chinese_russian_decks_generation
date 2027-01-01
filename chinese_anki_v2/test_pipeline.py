@@ -61,6 +61,16 @@ class PipelineTest(unittest.TestCase):
                 self.assertNotIn('{{'+field+'}}',template['qfmt'])
             self.assertIn('[sound:zh_fake.mp3]',rows[0][1])
 
+    def test_max_chunks(self):
+        import argparse
+        text='我有猫。你呢？\n除了我，\n他也有。\nHello!\n下次见'
+        self.assertEqual(core.count_sentences(text),4)
+        for given,expected in ((None,core.MAX_CHUNKS),(3,3),('max',4)):
+            self.assertEqual(core.chunk_limit(SimpleNamespace(max_chunks=given),text),expected)
+        self.assertEqual(core.parse_max_chunks('15'),15)
+        for bad in ('0','-1','abc','1.5',''):
+            with self.assertRaises(argparse.ArgumentTypeError):core.parse_max_chunks(bad)
+
     def test_ids_are_stable(self):
         ids={k:core.make_model(*k).model_id for k in core.ID_OFFSETS}
         self.assertEqual(ids[('chunks','zh_ru')],1948312600)
