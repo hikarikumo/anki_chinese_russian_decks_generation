@@ -78,6 +78,15 @@ def stable_deck_id(name):
 # IMAGE_SIZE = "1024x1024"
 
 
+def load_words_context():
+    """Слова с переводом и предложением из текста; файл передаёт run_all.py."""
+    path = os.getenv("ANKI_WORDS_CONTEXT")
+    if not path:
+        return {}
+    with open(path, "r", encoding="utf-8") as f:
+        return {item["word"]: item for item in json.load(f)["words"]}
+
+
 class HanziComponentsDB:
     def __init__(self, db_file='hanzi_db.txt'):
         self.db = self._load_db(db_file)
@@ -147,6 +156,7 @@ class ChineseAnkiGenerator:
     def __init__(self):
         self.graphics_data = self.load_graphics_data(GRAPHICS_PATH)
         self.components_db = HanziComponentsDB(db_file='hanzi_db.txt') 
+        self.words_context = load_words_context()
 
         self.model = genanki.Model(
             ANKI_MODEL_ID,
@@ -172,6 +182,7 @@ class ChineseAnkiGenerator:
                     "name": "Recall (Russian -> Chinese)",
                     "qfmt": """
                             <div class="meaning">{{Meaning}}</div>
+                            <div class="example-meaning">{{ExampleMeaning}}</div>
                             """,
                     # Back (Afmt): Chinese word/characters FIRST, then details, including Audio
                     "afmt": """
@@ -639,14 +650,17 @@ class ChineseAnkiGenerator:
     def process_word(self, word):
         """Process a single Chinese word"""
         print(f"Processing: {word}")
+        context = self.words_context.get(word)
 
         # Get pinyin
         raw_pinyin = pinyin(word, style=Style.TONE3)
         pinyin_text = " ".join(["".join(p) for p in raw_pinyin])
+        if context and context["pinyin"]:
+            pinyin_text = context["pinyin"]
         colored_pinyin = self.color_pinyin(pinyin_text)
 
         # Get dictionary definition
-        meaning = self.get_dictionary_data(word)
+        meaning = context["meaning_ru"] if context else self.get_dictionary_data(word)
 
         # Генерируем мнемонику для составного слова ---
         word_mnemonic = self.get_word_mnemonic_from_gemini(word, meaning)
@@ -654,7 +668,10 @@ class ChineseAnkiGenerator:
 
         # Get example sentence
         try:
-            example = self.get_example_from_gemini(word)
+            if context:
+                example = {"chinese": context["sentence_zh"], "meaning": context["sentence_ru"]}
+            else:
+                example = self.get_example_from_gemini(word)
             example_chinese = example["chinese"] if example else ""
             example_meaning = example["meaning"] if example else ""
             example_raw_pinyin = pinyin(example_chinese, style=Style.TONE3)
@@ -719,7 +736,7 @@ class ChineseAnkiGenerator:
                 colored_pinyin,    # ColoredPinyin
                 meaning,           # Meaning
                 word_mnemonic,     # WordMnemonic
-                example_chinese,   # Example
+                example_chinese.replace(word, f"<b>{word}</b>"),   # Example
                 example_colored_pinyin,  # ExamplePinyin
                 final_example_meaning,   # ExampleMeaning (Только перевод примера)
                 component_hint,    # Hint (Подсказка с компонентами и мнемоникой)
@@ -806,7 +823,7 @@ def check_input_duplicates(input_file):
     #         f.write(f"{word}\n")
     # print(f"Found {len(words)} words in archive")
 
-    input_words = list(set(input_words))
+    input_words = list(dict.fromkeys(input_words))
     for word in input_words:
         # if not is_chinese_char(word):
         #     raise ValueError(f"Invalid Chinese character: {word}")

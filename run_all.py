@@ -1,6 +1,7 @@
 """Один запуск на текст недели: chinese_text.txt -> чанки -> anki_hanyu -> anki_recall_hanyu.
 
-Перед запуском уникальные иероглифы из chinese_text.txt добавляются в chinese_words.txt.
+Перед запуском текст разбирается на слова из 1-3 иероглифов (text_words.py), новые добавляются
+в chinese_words.txt. Перевод и пример для карточек берутся из самого текста.
 Уже пройденные (есть в input_words_archive) пропускаются.
 """
 import argparse
@@ -11,13 +12,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Текущая колода для иероглифов. Меняется здесь или ответом «no» перед запуском.
-DECK_PARENT = "Chinese decks::MandarinBean"
-DECK_TITLE = "我的自行车 hsk2"
+from text_words import analyze
+
+# Текущая колода для слов. Меняется здесь или ответом «no» перед запуском.
+DECK_PARENT = "Chinese decks::Chilling Chinese"
+DECK_TITLE = "我的三只猫 hsk2"
 
 ROOT = Path(__file__).resolve().parent
 TEXT_FILE = ROOT / "chinese_text.txt"
 WORDS_FILE = ROOT / "chinese_words.txt"
+CONTEXT_FILE = ROOT / "chinese_text_words.json"
 ARCHIVE_DIR = ROOT / "input_words_archive"
 HANZI = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 LINE = "═" * 60
@@ -35,11 +39,6 @@ def read_lines(path):
         return []
     lines = path.read_text(encoding="utf-8-sig").splitlines()
     return [w for w in (line.strip().replace("\u200b", "") for line in lines) if w]
-
-
-def unique_hanzi(text):
-    """Уникальные иероглифы в порядке появления в тексте."""
-    return list(dict.fromkeys(HANZI.findall(text)))
 
 
 def known_words(step):
@@ -77,7 +76,7 @@ def save_title(title):
 
 
 def show_decks(steps, title):
-    print("\nКолоды для иероглифов:")
+    print("\nКолоды для слов:")
     for step in steps:
         settings = deck_settings(step, title)
         print(f"  {step:<7} {settings['ANKI_DECK_NAME']}  ->  {settings['ANKI_OUTPUT_DECK']}")
@@ -104,13 +103,13 @@ def confirm(steps, title):
         show_decks(steps, title)
 
 
-def plan_words(steps, hanzi, own_words, limit):
-    """Общий список для всех словарных скриптов: слова из файла + новые иероглифы из текста."""
+def plan_words(steps, text_words, own_words, limit):
+    """Общий список для всех словарных скриптов: слова из файла + новые слова из текста."""
     known = {step: known_words(step) for step in steps}
     all_known = set().union(*known.values())
-    # Иероглифы, оставшиеся в файле после прерванного запуска, входят в лимит.
-    pending = [h for h in hanzi if h in own_words]
-    fresh = [h for h in hanzi if h not in all_known and h not in own_words]
+    # Слова, оставшиеся в файле после прерванного запуска, входят в лимит.
+    pending = [w for w in text_words if w in own_words]
+    fresh = [w for w in text_words if w not in all_known and w not in own_words]
     take = fresh if limit is None else fresh[:max(0, limit - len(pending))]
     words = list(dict.fromkeys(own_words + take))
     return {"fresh": len(fresh), "pending": len(pending), "words": words,
@@ -138,11 +137,11 @@ def parse_limit(value):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Чанки и карточки по иероглифам из chinese_text.txt")
+    parser = argparse.ArgumentParser(description="Чанки и карточки по словам из chinese_text.txt")
     parser.add_argument("--steps", type=parse_steps, default="chunks,hanyu,recall",
                         help="что и в каком порядке запускать: по умолчанию chunks,hanyu,recall")
-    parser.add_argument("--max-hanzi", type=parse_limit, default="max", metavar="N|max",
-                        help="сколько новых иероглифов взять из текста (по умолчанию max, все)")
+    parser.add_argument("--max-words", "--max-hanzi", type=parse_limit, default="max", metavar="N|max",
+                        help="сколько новых слов взять из текста (по умолчанию max, все)")
     parser.add_argument("--max-chunks", metavar="N|max", help="передаётся в генератор чанков")
     parser.add_argument("--yes", "-y", action="store_true", help="не спрашивать подтверждение")
     parser.add_argument("--dry-run", action="store_true", help="только показать план, ничего не менять")
@@ -154,22 +153,38 @@ def main():
             parser.error(f"--max-chunks: {e}")
 
     text = TEXT_FILE.read_text(encoding="utf-8-sig") if TEXT_FILE.exists() else ""
-    hanzi = unique_hanzi(text)
-    if not hanzi:
+    if not HANZI.search(text):
         raise SystemExit(f"Нет китайского текста. Вставь его в {TEXT_FILE}")
 
     own_words = read_lines(WORDS_FILE)
     word_steps = [s for s in args.steps if s != "chunks"]
-    plan = plan_words(word_steps, hanzi, own_words, args.max_hanzi)
+    context = {}
+    if word_steps:
+        try:
+            context = {item["word"]: item for item in analyze(text, CONTEXT_FILE)}
+        except KeyboardInterrupt:
+            raise SystemExit("\nОтменено, ничего не изменено.")
+        except Exception as e:
+            raise SystemExit(f"Не удалось разобрать текст на слова: {e}")
+    plan = plan_words(word_steps, list(context), own_words, args.max_words)
 
     print(f"{LINE}\nПорядок запуска: {' -> '.join(args.steps)}")
-    print(f"Уникальных иероглифов в тексте: {len(hanzi)}")
     if word_steps:
+        print(f"Слов в тексте: {len(context)}")
         print(f"  новых: {plan['fresh']}, уже в chinese_words.txt: {plan['pending']}, "
-              f"пройдено: {len(hanzi) - plan['fresh'] - plan['pending']}")
+              f"пройдено: {len(context) - plan['fresh'] - plan['pending']}")
     for step, todo in plan["todo"].items():
         print(f"  {step}: пойдёт в работу {len(todo)}, карточек до {len(todo) * CARDS_PER_WORD[step]}")
-    print(f"\nЛимит иероглифов: {args.max_hanzi or 'max (все новые)'}. Изменить: --max-hanzi 10")
+    todo_words = [w for w in plan["words"] if any(w in todo for todo in plan["todo"].values())]
+    if todo_words:
+        print("\nСлова для карточек:")
+        for word in todo_words:
+            item = context.get(word)
+            note = f"{item['pinyin']} — {item['meaning_ru']}" if item else "(из chinese_words.txt, без привязки к тексту)"
+            print(f"  {word}  {note}")
+        print(f"Поправить перевод или убрать слово: {CONTEXT_FILE.name}, затем запустить снова")
+    if word_steps:
+        print(f"\nЛимит слов: {args.max_words or 'max (все новые)'}. Изменить: --max-words 10")
     print(f"Лимит чанков: {args.max_chunks or 'по умолчанию'}. Изменить: --max-chunks 15")
     if word_steps:
         show_decks(word_steps, DECK_TITLE)
@@ -202,11 +217,11 @@ def main():
                 command += ["--max-chunks", args.max_chunks]
         else:
             if not plan["todo"][step]:
-                print("Новых иероглифов нет, шаг пропущен.")
+                print("Новых слов нет, шаг пропущен.")
                 continue
             # Предыдущий скрипт очищает chinese_words.txt, поэтому список записываем заново.
             write_words(plan["todo"][step])
-            env.update(deck_settings(step, title))
+            env.update(deck_settings(step, title), ANKI_WORDS_CONTEXT=str(CONTEXT_FILE))
         try:
             code = subprocess.run(command, cwd=ROOT, env=env).returncode
         except KeyboardInterrupt:
@@ -214,13 +229,13 @@ def main():
         if code:
             if word_steps:
                 write_words(plan["words"])  # полный список, чтобы продолжить с того же места
-            # Готовые словарные шаги пропустятся сами, а список иероглифов останется тем же.
+            # Готовые словарные шаги пропустятся сами, а список слов останется тем же.
             rest = ",".join(args.steps if step == "chunks" else word_steps)
             problem = "прерван" if code == "прерван" else "завершился с ошибкой"
             raise SystemExit(f"\nШаг {step} {problem}. Продолжить: та же команда с --steps {rest}")
 
     print(f"\n{LINE}\nГотово. Колоды: {', '.join(args.steps)}")
-    print("Чанки: chinese_anki_v2/output/, иероглифы: .apkg в корне репозитория")
+    print("Чанки: chinese_anki_v2/output/, слова: .apkg в корне репозитория")
 
 
 if __name__ == "__main__":

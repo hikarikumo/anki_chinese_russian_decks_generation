@@ -71,6 +71,15 @@ class PipelineTest(unittest.TestCase):
         for bad in ('0','-1','abc','1.5',''):
             with self.assertRaises(argparse.ArgumentTypeError):core.parse_max_chunks(bad)
 
+    def test_bad_entries_do_not_lose_batch(self):
+        good,other=(json.loads(e.model_dump_json()) for e in core.read_entries(core.BASE/'examples/chunks.jsonl','chunks'))
+        def batch(*entries): return json.dumps({'entries':entries},ensure_ascii=False)
+        self.assertEqual(len(core.sort_entries(batch({**good,'target':good['target']+'。'}),'chunks')[0]),1)
+        broken=[{**other,'target':'没有这个'},{**other,'id':'a','speaking_ru':'Скажите 猫'},{**other,'id':'b','pinyin':'hǎo'},{'id':'c'}]
+        entries,bad=core.sort_entries(batch(good,*broken),'chunks')
+        self.assertEqual([e.id for e in entries],[good['id']])
+        self.assertEqual(len(bad),4)
+
     def test_ids_are_stable(self):
         ids={k:core.make_model(*k).model_id for k in core.ID_OFFSETS}
         self.assertEqual(ids[('chunks','zh_ru')],1948312600)

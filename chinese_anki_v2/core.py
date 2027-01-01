@@ -12,7 +12,7 @@ import unicodedata
 from datetime import datetime, timezone
 
 import genanki
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 BASE = Path(__file__).resolve().parent
 VERSION = 'mandarin-v2.4'
@@ -116,6 +116,27 @@ def show_limit(args, raw, limit):
   --max-chunks max    по размеру текста, сейчас до {max(1, count_sentences(raw))}
 {line}''', flush=True)
 
+def sort_entries(text, kind):
+    """Split a model response into valid entries and (raw entry, reason) pairs."""
+    good, bad, seen = [], [], set()
+    for raw in json.loads(text or '{}').get('entries', []):
+        try:
+            if kind == 'chunks' and isinstance(raw.get('target'), str):
+                raw['target'] = raw['target'].strip(' 。！？!?，,、；;：:“”"')
+            e = Entry.model_validate(raw)
+            if e.id in seen:
+                raise ValueError('повтор id')
+            if kind == 'hanzi' and not (len(e.target) == 1 and HANZI.fullmatch(e.target)):
+                raise ValueError('ровно один иероглиф на запись')
+            entry_overrides(e)  # pinyin must match the characters, otherwise build() fails later
+            seen.add(e.id)
+            good.append(e)
+        except ValidationError as exc:
+            bad.append((raw, '; '.join(f"{'.'.join(map(str, x['loc']))} {x['msg']}".strip() for x in exc.errors())))
+        except ValueError as exc:
+            bad.append((raw, str(exc)))
+    return good, bad
+
 def prepare(args, kind):
     from google import genai
     from google.genai import types
@@ -173,9 +194,22 @@ SOURCE DATA:\n{raw}'''
         entries = read_entries(cache, kind, False)
     else:
         with genai.Client(api_key=key, http_options=types.HttpOptions(timeout=max(120000, limit*10000))) as client:
-            result = client.models.generate_content(model=model, contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type='application/json', response_json_schema=Batch.model_json_schema()))
-        entries = Batch.model_validate_json(result.text).entries
+            def ask(contents):
+                return client.models.generate_content(model=model, contents=contents,
+                    config=types.GenerateContentConfig(response_mime_type='application/json', response_json_schema=Batch.model_json_schema())).text
+            entries, bad = sort_entries(ask(prompt), kind)
+            if bad:
+                print(f'Записей с ошибками: {len(bad)}, прошу модель исправить...', flush=True)
+                problems = json.dumps([{'entry': raw, 'error': reason} for raw, reason in bad], ensure_ascii=False)
+                try:
+                    fixed, bad = sort_entries(ask(prompt + '\n\nThese entries from your previous answer are invalid. Return ONLY their corrected versions, '
+                        'same ids. target must be an exact substring of source_zh; cue_ru and speaking_ru must contain no Chinese:\n' + problems), kind)
+                    ids = {e.id for e in entries}
+                    entries += [e for e in fixed if e.id not in ids]
+                except Exception as exc:
+                    print(f'Исправить не удалось: {exc}', flush=True)
+                for raw, reason in bad:
+                    print(f"Пропущено: {raw.get('target')} ({reason})", flush=True)
         if kind == 'chunks' and len(entries) > limit:
             print(f'Модель вернула {len(entries)} чанков, оставлены первые {limit}.', flush=True)
             entries = entries[:limit]

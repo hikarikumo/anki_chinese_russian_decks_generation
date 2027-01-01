@@ -9,15 +9,17 @@
 
 ## Единый запуск
 
-`run_all.py` берёт связный текст из `chinese_text.txt`, добавляет его уникальные иероглифы в `chinese_words.txt` и запускает по очереди генератор чанков (`chinese_anki_v2`), `anki_hanyu.py` и `anki_recall_hanyu.py`. Оба словарных скрипта получают один и тот же список.
+`run_all.py` берёт связный текст из `chinese_text.txt` и запускает по очереди генератор чанков (`chinese_anki_v2`), `anki_hanyu.py` и `anki_recall_hanyu.py`.
+
+Сначала Gemini разбирает текст на слова из 1-3 иероглифов (`text_words.py`): 眼睛, а не 眼 и 睛. Новые слова добавляются в `chinese_words.txt`, а уже пройденные (есть в `input_words_archive`) пропускаются. Перевод, чтение и пример для карточек берутся из самого текста. Разбор хранится в `chinese_text_words.json`: его можно поправить до генерации.
 
 Перед запуском скрипт показывает названия колод и спрашивает yes/no. После «no» можно ввести новое название: оно сохранится в `DECK_TITLE` в начале `run_all.py`. Без вопроса: `--yes`. Иероглифы, которые уже есть в `input_words_archive`, пропускаются.
 
 ```bash
 python run_all.py --dry-run                     # показать план, ничего не менять
-python run_all.py                               # чанки, затем все новые иероглифы в обоих скриптах
-python run_all.py --max-hanzi 10 --max-chunks 15
-python run_all.py --steps hanyu,recall          # только иероглифы, без чанков
+python run_all.py                               # чанки, затем все новые слова в обоих скриптах
+python run_all.py --max-words 10 --max-chunks 15
+python run_all.py --steps hanyu,recall          # только слова, без чанков
 ```
 
 ## Особенности
