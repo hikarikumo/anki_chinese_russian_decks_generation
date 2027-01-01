@@ -35,9 +35,10 @@ input_file = "chinese_words.txt"
 # output_deck = "recall_我来中国三年了_hsk2.apkg"
 # input_words_archive = "input_words_archive/input_words_archive_recall_mandarinbean_我来中国三年了_hsk2"
 
-anki_deck_name = "Chinese decks::MandarinBean::recall 我的自行车 hsk2"
-output_deck = "recall_我的自行车_hsk2.apkg"
-input_words_archive = "input_words_archive/input_words_archive_recall_mandarinbean_我的自行车_hsk2"
+# run_all.py передаёт свои названия; значения ниже — для отдельного запуска
+anki_deck_name = os.getenv("ANKI_DECK_NAME", "Chinese decks::MandarinBean::recall 我的自行车 hsk2")
+output_deck = os.getenv("ANKI_OUTPUT_DECK", "recall_我的自行车_hsk2.apkg")
+input_words_archive = os.getenv("ANKI_WORDS_ARCHIVE", "input_words_archive/input_words_archive_recall_mandarinbean_我的自行车_hsk2")
 
 # anki_deck_name = "Chinese decks::MandarinBean::recall_MandarinBean hsk1"
 # output_deck = "recall_MandarinBean_hsk1.apkg"

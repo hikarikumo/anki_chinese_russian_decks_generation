@@ -4,10 +4,16 @@
 Уже пройденные (есть в input_words_archive) пропускаются.
 """
 import argparse
+import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+# Текущая колода для иероглифов. Меняется здесь или ответом «no» перед запуском.
+DECK_PARENT = "Chinese decks::MandarinBean"
+DECK_TITLE = "我的自行车 hsk2"
 
 ROOT = Path(__file__).resolve().parent
 TEXT_FILE = ROOT / "chinese_text.txt"
@@ -46,9 +52,56 @@ def known_words(step):
     return known
 
 
-def deck_name(step):
-    match = re.search(r'^anki_deck_name = "(.+)"', SCRIPTS[step].read_text(encoding="utf-8"), re.M)
-    return match.group(1) if match else "?"
+def slug(text):
+    return re.sub(r"\W+", "_", text).strip("_")
+
+
+def deck_settings(step, title):
+    """Название колоды, файл .apkg и папка архива для словарного скрипта."""
+    recall = step == "recall"
+    source = slug(DECK_PARENT.split("::")[-1]).lower()
+    return {
+        "ANKI_DECK_NAME": f"{DECK_PARENT}::{'recall ' if recall else ''}{title}",
+        "ANKI_OUTPUT_DECK": f"{'recall_' if recall else ''}{slug(title)}.apkg",
+        "ANKI_WORDS_ARCHIVE": f"input_words_archive/input_words_archive_{'recall_' if recall else ''}{source}_{slug(title)}",
+    }
+
+
+def save_title(title):
+    """Запоминает новое название: обновляет строку DECK_TITLE в этом файле."""
+    path = Path(__file__).resolve()
+    line = f"DECK_TITLE = {json.dumps(title, ensure_ascii=False)}"
+    source, count = re.subn(r"^DECK_TITLE = .*$", lambda _: line, path.read_text(encoding="utf-8"), count=1, flags=re.M)
+    if count:
+        path.write_text(source, encoding="utf-8")
+
+
+def show_decks(steps, title):
+    print("\nКолоды для иероглифов:")
+    for step in steps:
+        settings = deck_settings(step, title)
+        print(f"  {step:<7} {settings['ANKI_DECK_NAME']}  ->  {settings['ANKI_OUTPUT_DECK']}")
+
+
+def confirm(steps, title):
+    """Спрашивает yes/no. При «no» можно ввести новое название; возвращает итоговое или None."""
+    while True:
+        answer = input("\nЗапустить генерацию? (yes/no): ").strip().lower()
+        if answer in ("yes", "y", "да", "д"):
+            return title
+        if answer not in ("no", "n", "нет", "н"):
+            print("Ответь yes или no.")
+            continue
+        if not steps:
+            return None
+        new = " ".join(input(f"Новое название вместо «{title}» (Enter — выйти): ").split())
+        if not new:
+            return None
+        if not slug(new) or "::" in new:
+            print("Название должно содержать буквы или иероглифы и не содержать «::».")
+            continue
+        title = new
+        show_decks(steps, title)
 
 
 def plan_words(steps, hanzi, own_words, limit):
@@ -91,6 +144,7 @@ def main():
     parser.add_argument("--max-hanzi", type=parse_limit, default="max", metavar="N|max",
                         help="сколько новых иероглифов взять из текста (по умолчанию max, все)")
     parser.add_argument("--max-chunks", metavar="N|max", help="передаётся в генератор чанков")
+    parser.add_argument("--yes", "-y", action="store_true", help="не спрашивать подтверждение")
     parser.add_argument("--dry-run", action="store_true", help="только показать план, ничего не менять")
     args = parser.parse_args()
     if args.max_chunks:
@@ -114,13 +168,25 @@ def main():
         print(f"  новых: {plan['fresh']}, уже в chinese_words.txt: {plan['pending']}, "
               f"пройдено: {len(hanzi) - plan['fresh'] - plan['pending']}")
     for step, todo in plan["todo"].items():
-        print(f"\n{step}: колода «{deck_name(step)}»")
-        print(f"  пойдёт в работу: {len(todo)}, карточек: до {len(todo) * CARDS_PER_WORD[step]}")
+        print(f"  {step}: пойдёт в работу {len(todo)}, карточек до {len(todo) * CARDS_PER_WORD[step]}")
     print(f"\nЛимит иероглифов: {args.max_hanzi or 'max (все новые)'}. Изменить: --max-hanzi 10")
     print(f"Лимит чанков: {args.max_chunks or 'по умолчанию'}. Изменить: --max-chunks 15")
+    if word_steps:
+        show_decks(word_steps, DECK_TITLE)
     print(LINE, flush=True)
     if args.dry_run:
         return
+
+    title = DECK_TITLE
+    if not args.yes:
+        try:
+            title = confirm(word_steps, title)
+        except (EOFError, KeyboardInterrupt):
+            title = None
+        if title is None:
+            raise SystemExit("\nОтменено, ничего не изменено.")
+        if title != DECK_TITLE:
+            save_title(title)
 
     # Пополняем список сразу при старте, до генерации чанков.
     if word_steps:
@@ -129,6 +195,7 @@ def main():
     for n, step in enumerate(args.steps, 1):
         print(f"\n[{n}/{len(args.steps)}] {step}: {SCRIPTS[step].name}\n{LINE}", flush=True)
         command = [sys.executable, str(SCRIPTS[step])]
+        env = dict(os.environ)
         if step == "chunks":
             command.append("build")
             if args.max_chunks:
@@ -139,11 +206,18 @@ def main():
                 continue
             # Предыдущий скрипт очищает chinese_words.txt, поэтому список записываем заново.
             write_words(plan["todo"][step])
-        code = subprocess.run(command, cwd=ROOT).returncode
+            env.update(deck_settings(step, title))
+        try:
+            code = subprocess.run(command, cwd=ROOT, env=env).returncode
+        except KeyboardInterrupt:
+            code = "прерван"
         if code:
+            if word_steps:
+                write_words(plan["words"])  # полный список, чтобы продолжить с того же места
             # Готовые словарные шаги пропустятся сами, а список иероглифов останется тем же.
             rest = ",".join(args.steps if step == "chunks" else word_steps)
-            raise SystemExit(f"\nШаг {step} завершился с ошибкой. Продолжить: та же команда с --steps {rest}")
+            problem = "прерван" if code == "прерван" else "завершился с ошибкой"
+            raise SystemExit(f"\nШаг {step} {problem}. Продолжить: та же команда с --steps {rest}")
 
     print(f"\n{LINE}\nГотово. Колоды: {', '.join(args.steps)}")
     print("Чанки: chinese_anki_v2/output/, иероглифы: .apkg в корне репозитория")
