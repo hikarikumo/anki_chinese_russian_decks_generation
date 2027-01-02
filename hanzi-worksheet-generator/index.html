@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hanzi Worksheet Generator</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div><h1>Hanzi Worksheet Generator</h1><p>Local printable stroke-by-stroke Chinese handwriting sheets</p></div>
+      <span class="local-tag">LOCAL APP</span>
+    </header>
+    <section class="controls">
+      <label class="field wide">Hanzi list
+        <textarea id="characters" rows="4">你好世界
+学习中文
+我爱中国</textarea>
+        <small>Paste any amount of Chinese text. Spaces, punctuation and duplicates are ignored.</small>
+      </label>
+      <div class="control-grid">
+        <label class="field">Grid
+          <select id="grid"><option value="tian">田字格 Tian</option><option value="mi">米字格 Mi</option><option value="plain">Plain square</option></select>
+        </label>
+        <label class="field">Blank practice cells
+          <select id="blank"><option>4</option><option selected>6</option><option>8</option><option>10</option><option>12</option></select>
+        </label>
+        <label class="field">Cell size
+          <select id="cell"><option value="25">Small — 25 mm</option><option value="28" selected>Medium — 28 mm</option><option value="32">Large — 32 mm</option></select>
+        </label>
+        <label class="field">Stroke display
+          <select id="strokeColor"><option value="progressive" selected>Progressive (new stroke highlighted)</option><option value="light">All strokes light grey</option><option value="dark">All strokes black</option></select>
+        </label>
+      </div>
+      <div class="actions"><button id="generate" class="primary">Generate worksheet</button><button id="print" class="secondary" disabled>Print / Save PDF</button><span id="status" role="status">Paste characters to begin.</span></div>
+    </section>
+    <section id="preview" class="preview"><div class="empty">Your worksheet preview will appear here.</div></section>
+    <footer>Stroke data is provided by Hanzi Writer Data. After the first setup, the app and character data are stored locally.</footer>
+  </main>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
